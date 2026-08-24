@@ -30,7 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-from inky_net import pairing, server, updater          # noqa: E402
+from inky_net import diagnostics, pairing, server, updater  # noqa: E402
 from inky_net.commands import Context, dispatch        # noqa: E402
 from inky_net.hardware import Panel, Power             # noqa: E402
 from inky_net.library import Library                   # noqa: E402
@@ -60,20 +60,24 @@ def build_arg_parser():
                         help="do not touch the GPIO buttons")
     parser.add_argument("--repo", default=updater.DEFAULT_REPO,
                         help="GitHub repo to check for updates")
+    parser.add_argument("--diagnostics", action="store_true",
+                        help="show the status screen at start-up and exit")
     parser.add_argument("--verbose", action="store_true")
     return parser
 
 
 def main(argv=None):
     args = build_arg_parser().parse_args(argv)
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
     home = os.path.abspath(args.home)
     if not os.path.isdir(home):
+        logging.basicConfig(level=logging.INFO)
         log.error("no such directory: %s", home)
         return 2
+
+    # Log to a file as well as the journal: the Witty Pi cuts power rather than
+    # shutting down, so journald can lose the last seconds before a power-off.
+    diagnostics.setup_logging(home, verbose=args.verbose)
 
     panel = Panel(home)
     power = Power(home)
@@ -132,13 +136,42 @@ def main(argv=None):
 
     # Draw something immediately: an unpaired frame shows how to pair it, an
     # empty one says so, otherwise put the current photo back up after a reboot.
+    transport_names = [t.name.replace("Server", "").lower() for t in transports]
+
+    def show_status():
+        """Put the address, version and any problems on the panel."""
+        try:
+            problems = diagnostics.show(panel, home, library, power,
+                                        paired=not first_run,
+                                        transports=transport_names, version=version)
+            for problem in problems:
+                log.warning("diagnostics: %s", problem)
+            return problems
+        except Exception:
+            log.exception("could not draw the status screen")
+            return []
+
+    if args.diagnostics:
+        show_status()
+        for transport in transports:
+            transport.stop()
+        if beacon is not None:
+            beacon.stop()
+        return 0
+
     if first_run or args.pair:
         show_pairing()
+    elif len(library) == 0:
+        # An empty frame showing "no image" tells you nothing useful. The status
+        # screen tells you its address, so you can go and send it something.
+        log.info("no photos yet - showing the status screen")
+        show_status()
     else:
         try:
             ctx.redraw()
         except Exception:
-            log.exception("could not draw the current photo")
+            log.exception("could not draw the current photo; showing status instead")
+            show_status()
 
     stopping = threading.Event()
 
