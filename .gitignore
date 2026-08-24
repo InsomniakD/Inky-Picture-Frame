@@ -1,0 +1,36 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Credentials — NEVER commit a filled-in copy.
+# Keep maillogin.pwd.example in git; the real file stays local.
+**/ID/maillogin.pwd
+
+# Runtime working folders (contents are user pictures, not source)
+Screen_management/Image_original/*
+Screen_management/Image_a_envoyer/*
+Screen_management/Image_a_supprimer/*
+Screen_management/Toutes_les_images/*
+Screen_management/Fichiers_annexes/zip_envoie_mail/*
+Inkymain/savepic/*
+Inkymain/diapo/*
+Inkymain/recent/*
+Inkymain/DownloadFMail/*
+Inkymain/Remove_pic/*
+Inkymain/update/*
+!**/.gitkeep
+
+# Frame state files, regenerated at runtime
+Inkymain/order.txt
+Inkymain/cycle.txt
+
+# OS noise
+Thumbs.db
+.DS_Store
+desktop.ini

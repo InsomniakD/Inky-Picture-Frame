@@ -1,0 +1,13 @@
+# Normalise text files in the repository to LF.
+* text=auto eol=lf
+
+# These run on the Raspberry Pi. CRLF endings break the shebang line, so they
+# must stay LF even when the repo is cloned on Windows.
+*.sh text eol=lf
+*.py text eol=lf
+
+# Binary assets: never touch.
+*.jpg binary
+*.jpeg binary
+*.png binary
+*.pem binary
