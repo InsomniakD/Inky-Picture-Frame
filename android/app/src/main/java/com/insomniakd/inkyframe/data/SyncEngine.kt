@@ -17,7 +17,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class SyncEngine(
     private val context: Context,
     private val repository: FrameRepository,
-    private val clientFor: (Frame) -> FrameClient = { FrameClient(it) },
+    private val clientFor: (Frame) -> FrameClient = { FrameClient(it, context) },
 ) {
 
     data class Progress(
@@ -31,6 +31,9 @@ class SyncEngine(
     /** Give up on an action after this many tries and let the user decide. */
     private val maxAttempts = 5
 
+    /** How often to re-probe a sleeping frame. */
+    private val POLL_INTERVAL_MS = 5_000L
+
     /**
      * Wait for [frame] to answer, up to [timeoutMs].
      *
@@ -38,16 +41,17 @@ class SyncEngine(
      * schedule drifts, and a phone that guessed wrong would sit idle through a
      * whole wake window.
      */
-    suspend fun awaitFrame(frame: Frame, timeoutMs: Long = 20 * 60_000L): Boolean =
-        withTimeoutOrNull(timeoutMs) {
-            val client = clientFor(frame)
-            while (true) {
-                if (runCatching { client.ping() }.getOrDefault(false)) return@withTimeoutOrNull true
-                delay(5_000)
+    suspend fun awaitFrame(frame: Frame, timeoutMs: Long = 20 * 60_000L): Boolean {
+        val client = clientFor(frame)
+        return withTimeoutOrNull(timeoutMs) {
+            var reachable = false
+            while (!reachable) {
+                reachable = runCatching { client.ping() }.getOrDefault(false)
+                if (!reachable) delay(POLL_INTERVAL_MS)
             }
-            @Suppress("UNREACHABLE_CODE")
-            false
+            true
         } ?: false
+    }
 
     /**
      * Apply every queued action for [frame]. Returns progress updates through

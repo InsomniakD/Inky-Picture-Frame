@@ -9,9 +9,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -21,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.insomniakd.inkyframe.data.TransportKind
 import com.insomniakd.inkyframe.ui.FrameViewModel
@@ -66,12 +64,15 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         when (intent?.action) {
             Intent.ACTION_VIEW -> intent.dataString?.let { viewModel.pairFromUri(it) }
+            // IntentCompat, not getParcelableExtra: the untyped overloads have
+            // been deprecated since API 33.
             Intent.ACTION_SEND ->
-                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
                     ?.let { viewModel.sendPhotos(listOf(it)) }
             Intent.ACTION_SEND_MULTIPLE ->
-                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
-                    ?.let { viewModel.sendPhotos(it) }
+                IntentCompat.getParcelableArrayListExtra(
+                    intent, Intent.EXTRA_STREAM, Uri::class.java
+                )?.filterNotNull()?.let { viewModel.sendPhotos(it) }
         }
     }
 }

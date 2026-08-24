@@ -143,8 +143,11 @@ class ProtocolVectorTest {
 
     @Test
     fun `canonical json escapes control characters like python`() {
-        val obj = Protocol.Json.Obj(mapOf("n" to Protocol.str("a\nb\tc")))
-        assertEquals("""{"n":"a\nb\tc"}""", Protocol.canonical(obj))
+        // Python uses the short forms for newline and tab, and a uXXXX escape for
+        // anything else below 0x20. SOH exercises that fallback.
+        val soh = "\u0001"
+        val obj = Protocol.Json.Obj(mapOf("n" to Protocol.str("a\nb\tc$soh")))
+        assertEquals("""{"n":"a\nb\tc\u0001"}""", Protocol.canonical(obj))
     }
 
     @Test

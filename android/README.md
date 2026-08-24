@@ -3,25 +3,33 @@
 Sends photos to the frame, manages its library, and controls it, over Wi-Fi or
 Bluetooth. Replaces the e-mail workflow entirely.
 
-> **Experimental.** This branch has not been run on real hardware yet. See
+> **Experimental.** The app compiles and its unit tests pass, but it has not
+> been installed on a phone or pointed at real hardware. See
 > [the branch notes](../README.md#status) before relying on it.
 
 ## Building
 
-Open `android/` in Android Studio (Ladybug or newer) and press Run, or:
+Open `android/` in Android Studio and press Run, or:
 
 ```bash
 cd android
-./gradlew assembleDebug          # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew test                   # unit tests, including protocol compatibility
+./gradlew assembleDebug          # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew installDebug           # to a connected phone
 ```
 
-Requires JDK 17. Minimum Android 8.0 (API 26); targets API 35.
+The Gradle wrapper is committed, so nothing needs installing beyond a JDK.
+Android Studio's bundled JBR works; `JAVA_HOME` must point at a JDK 17+ if you
+build from a terminal.
 
-There is no Gradle wrapper JAR committed — run `gradle wrapper` once with a
-local Gradle 8.9+, or just open the project in Android Studio, which generates
-it for you.
+Built and tested against **AGP 9.3.2, Gradle 9.7.1, Kotlin 2.4.10, compileSdk 37**.
+Minimum Android 8.0 (API 26).
+
+Two version constraints worth knowing, both discovered the hard way:
+
+- AGP 9 has **built-in Kotlin support** and refuses to start if the
+  `org.jetbrains.kotlin.android` plugin is also applied.
+- AGP 8.x does not run on JDK 25, which is what current Android Studio ships.
 
 ## Using it
 

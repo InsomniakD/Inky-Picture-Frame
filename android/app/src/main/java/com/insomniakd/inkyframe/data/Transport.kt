@@ -2,7 +2,9 @@ package com.insomniakd.inkyframe.data
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
+import android.content.Context
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.Closeable
@@ -57,6 +59,7 @@ class WifiTransport(
  * fragile enough that pinning the channel is the more reliable of the two.
  */
 class BluetoothTransport(
+    context: Context,
     macAddress: String,
     channel: Int = DEFAULT_CHANNEL,
 ) : Transport {
@@ -64,36 +67,24 @@ class BluetoothTransport(
     companion object {
         const val DEFAULT_CHANNEL = 3
 
+        /**
+         * The adapter, via BluetoothManager.
+         *
+         * BluetoothAdapter.getDefaultAdapter() has been deprecated since API 31;
+         * going through the system service is the supported route and is why
+         * these calls need a Context at all.
+         */
+        fun adapterFor(context: Context): BluetoothAdapter? =
+            runCatching {
+                context.getSystemService(BluetoothManager::class.java)?.adapter
+            }.getOrNull()
+
         @SuppressLint("MissingPermission")
-        fun isAvailable(): Boolean =
-            runCatching { BluetoothAdapter.getDefaultAdapter()?.isEnabled == true }
-                .getOrDefault(false)
+        fun isAvailable(context: Context): Boolean =
+            runCatching { adapterFor(context)?.isEnabled == true }.getOrDefault(false)
     }
 
-    private val socket: BluetoothSocket
-
-    init {
-        @SuppressLint("MissingPermission")
-        val adapter = BluetoothAdapter.getDefaultAdapter()
-            ?: throw IllegalStateException("this device has no Bluetooth adapter")
-        val device = adapter.getRemoteDevice(macAddress)
-
-        // createRfcommSocketToServiceRecord() resolves the channel via SDP, which
-        // the frame does not reliably publish. The hidden createRfcommSocket()
-        // takes the channel directly. It is not public API, so fall back to the
-        // documented route if the reflective call is unavailable.
-        socket = try {
-            val factory: Method = device.javaClass
-                .getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
-            factory.invoke(device, channel) as BluetoothSocket
-        } catch (_: Exception) {
-            device.createRfcommSocketToServiceRecord(SPP_UUID)
-        }
-
-        @SuppressLint("MissingPermission")
-        runCatching { adapter.cancelDiscovery() }   // discovery cripples throughput
-        socket.connect()
-    }
+    private val socket: BluetoothSocket = openSocket(context, macAddress, channel)
 
     override val input: InputStream = BufferedInputStream(socket.inputStream)
     override val output: OutputStream = BufferedOutputStream(socket.outputStream)
@@ -106,3 +97,33 @@ class BluetoothTransport(
 
 private val SPP_UUID: java.util.UUID =
     java.util.UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+
+/**
+ * Open and connect an RFCOMM socket to [macAddress] on [channel].
+ *
+ * A function rather than an init block so the permission suppression has
+ * somewhere to attach: the caller is responsible for holding BLUETOOTH_CONNECT,
+ * which the UI checks before it ever gets here.
+ */
+@SuppressLint("MissingPermission")
+private fun openSocket(context: Context, macAddress: String, channel: Int): BluetoothSocket {
+    val adapter = BluetoothTransport.adapterFor(context)
+        ?: throw IllegalStateException("this device has no Bluetooth adapter")
+    val device = adapter.getRemoteDevice(macAddress)
+
+    // createRfcommSocketToServiceRecord() resolves the channel through SDP,
+    // which the frame does not reliably publish. The hidden createRfcommSocket()
+    // takes the channel directly. It is not public API, so fall back to the
+    // documented route when the reflective call is unavailable.
+    val socket = try {
+        val factory: Method = device.javaClass
+            .getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+        factory.invoke(device, channel) as BluetoothSocket
+    } catch (_: Exception) {
+        device.createRfcommSocketToServiceRecord(SPP_UUID)
+    }
+
+    runCatching { adapter.cancelDiscovery() }   // discovery cripples throughput
+    socket.connect()
+    return socket
+}

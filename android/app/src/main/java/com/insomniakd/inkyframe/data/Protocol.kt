@@ -60,9 +60,21 @@ object Protocol {
      * Equivalent to Python's
      * `json.dumps(o, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`.
      */
-    fun canonical(value: Json): String = StringBuilder().apply { write(value, this) }.toString()
+    fun canonical(value: Json): String =
+        StringBuilder().apply { write(value, this, sortKeys = true) }.toString()
 
-    private fun write(value: Json, out: StringBuilder) {
+    /**
+     * Serialise without reordering keys, for the header that goes on the wire.
+     *
+     * Python signs `sort_keys=True` but *transmits* in insertion order. Only the
+     * signed subset has to be canonical; matching the transmitted order too
+     * makes the frames byte-identical, which is what makes the golden vectors
+     * worth having.
+     */
+    fun serializeInOrder(value: Json): String =
+        StringBuilder().apply { write(value, this, sortKeys = false) }.toString()
+
+    private fun write(value: Json, out: StringBuilder, sortKeys: Boolean) {
         when (value) {
             is Json.Null -> out.append("null")
             is Json.Bool -> out.append(if (value.value) "true" else "false")
@@ -73,18 +85,20 @@ object Protocol {
                 out.append('[')
                 value.items.forEachIndexed { i, item ->
                     if (i > 0) out.append(',')
-                    write(item, out)
+                    write(item, out, sortKeys)
                 }
                 out.append(']')
             }
             is Json.Obj -> {
                 out.append('{')
-                // Python sorts by the raw string; so do we.
-                value.entries.keys.sorted().forEachIndexed { i, key ->
+                // Python sorts by the raw string when signing; so do we.
+                val keys =
+                    if (sortKeys) value.entries.keys.sorted() else value.entries.keys.toList()
+                keys.forEachIndexed { i, key ->
                     if (i > 0) out.append(',')
                     writeString(key, out)
                     out.append(':')
-                    write(value.entries.getValue(key), out)
+                    write(value.entries.getValue(key), out, sortKeys)
                 }
                 out.append('}')
             }
@@ -202,10 +216,10 @@ object Protocol {
                 signFor(secret, request.cmd, request.args, request.ts, request.nonce, digest)
             )
         }
-        // The header we transmit need not be canonical — only the signed subset
-        // must be — but emitting it canonically keeps the bytes reproducible,
-        // which makes the golden vectors meaningful.
-        val line = canonical(Json.Obj(header)).toByteArray(Charsets.UTF_8)
+        // Insertion order, matching what Python transmits. Sorting here instead
+        // would still authenticate correctly — only the signed subset must be
+        // canonical — but the frames would no longer be byte-identical.
+        val line = serializeInOrder(Json.Obj(header)).toByteArray(Charsets.UTF_8)
         if (line.contains('\n'.code.toByte())) {
             throw ProtocolException("header must not contain a newline")
         }

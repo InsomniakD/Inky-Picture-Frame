@@ -12,11 +12,13 @@ picture while the board is powered off.
 ## Status
 
 > **This is the `experimental/android-app` branch.** It replaces the e-mail
-> workflow with a network service and a phone app. The Python service is covered
-> by 169 unit tests, but **none of it has been run on real hardware yet**, and
-> the Android app has never been compiled locally — CI builds it, but nobody has
-> installed the APK. Treat the first run as a bring-up exercise, and start with
-> `tools/inkyctl.py` from a laptop rather than the app.
+> workflow with a network service and a phone app.
+>
+> The Python service passes 169 unit tests and the Android app builds and passes
+> its 9 unit tests — including the one that proves both ends sign requests
+> byte-identically. But **none of it has touched real hardware**: no Raspberry
+> Pi, no panel, no phone. Treat the first run as a bring-up exercise, and start
+> with `tools/inkyctl.py` from a laptop rather than the app.
 >
 > The stable e-mail version is on `main`.
 >

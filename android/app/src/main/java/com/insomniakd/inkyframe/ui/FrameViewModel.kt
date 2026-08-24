@@ -59,7 +59,7 @@ class FrameViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun client(frame: Frame) = FrameClient(frame)
+    private fun client(frame: Frame) = FrameClient(frame, getApplication())
 
     fun select(frame: Frame) {
         _state.value = _state.value.copy(selected = frame, status = null, library = null)
@@ -71,7 +71,7 @@ class FrameViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Poll the frame once. Silent on failure: being asleep is normal, not an error. */
-    fun refresh() = withFrame { frame ->
+    fun refresh(): Unit = withFrame { frame ->
         val client = client(frame)
         val reachable = runCatching { client.ping() }.getOrDefault(false)
         if (!reachable) {
@@ -121,7 +121,7 @@ class FrameViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setTransport(kind: TransportKind) = withFrameImmediate { frame ->
+    fun setTransport(kind: TransportKind): Unit = withFrameImmediate { frame ->
         viewModelScope.launch {
             val updated = frame.copy(transport = kind)
             repository.saveFrame(updated)
@@ -132,7 +132,7 @@ class FrameViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------ photos ----
 
     /** Queue photos, then try to send straight away. */
-    fun sendPhotos(uris: List<Uri>) = withFrameImmediate { frame ->
+    fun sendPhotos(uris: List<Uri>): Unit = withFrameImmediate { frame ->
         viewModelScope.launch {
             uris.forEachIndexed { index, uri ->
                 repository.enqueue(
@@ -147,7 +147,7 @@ class FrameViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun drainQueue() = withFrameImmediate { frame ->
+    fun drainQueue(): Unit = withFrameImmediate { frame ->
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true)
             val progress = runCatching {
@@ -161,20 +161,20 @@ class FrameViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun deletePhotos(names: List<String>) = withFrame { frame ->
+    fun deletePhotos(names: List<String>): Unit = withFrame { frame ->
         runCatching { client(frame).deletePhotos(names) }
             .onSuccess { message("Deleted ${it.size} photo(s).") }
             .onFailure { queueOffline(frame, QueuedAction.Kind.DELETE_PHOTOS, names) }
         refresh()
     }
 
-    fun reorder(names: List<String>) = withFrame { frame ->
+    fun reorder(names: List<String>): Unit = withFrame { frame ->
         runCatching { client(frame).reorder(names) }
             .onFailure { queueOffline(frame, QueuedAction.Kind.REORDER, names) }
         refresh()
     }
 
-    fun show(name: String) = withFrame { frame ->
+    fun show(name: String): Unit = withFrame { frame ->
         runCatching { client(frame).show(name) }
             .onFailure { queueOffline(frame, QueuedAction.Kind.SHOW, listOf(name)) }
         refresh()
@@ -189,47 +189,47 @@ class FrameViewModel(app: Application) : AndroidViewModel(app) {
 
     // ----------------------------------------------------------- display ----
 
-    fun next() = withFrame { runCatching { client(it).next() }; refresh() }
-    fun previous() = withFrame { runCatching { client(it).previous() }; refresh() }
-    fun clean() = withFrame {
+    fun next(): Unit = withFrame { runCatching { client(it).next() }; refresh() }
+    fun previous(): Unit = withFrame { runCatching { client(it).previous() }; refresh() }
+    fun clean(): Unit = withFrame {
         runCatching { client(it).clean() }
         message("Cleaning the panel — this takes about 15 seconds.")
     }
-    fun setMode(mode: String) = withFrame { runCatching { client(it).setMode(mode) }; refresh() }
-    fun setSaturation(value: Double) = withFrame {
+    fun setMode(mode: String): Unit = withFrame { runCatching { client(it).setMode(mode) }; refresh() }
+    fun setSaturation(value: Double): Unit = withFrame {
         runCatching { client(it).setSaturation(value) }; refresh()
     }
 
     // ------------------------------------------------------------- power ----
 
-    fun reboot() = withFrame {
+    fun reboot(): Unit = withFrame {
         runCatching { client(it).reboot() }
         message("Rebooting. It will be back in a minute or two.")
     }
 
-    fun shutdown() = withFrame {
+    fun shutdown(): Unit = withFrame {
         runCatching { client(it).shutdown() }
         message("Shutting down.")
     }
 
-    fun sleepNow() = withFrame {
+    fun sleepNow(): Unit = withFrame {
         runCatching { client(it).sleepNow() }
         message("Going to sleep.")
     }
 
-    fun stayAwake(minutes: Int = 15) = withFrame {
+    fun stayAwake(minutes: Int = 15): Unit = withFrame {
         runCatching { client(it).stayAwake(minutes) }
             .onSuccess { message("Staying awake for $minutes minutes.") }
     }
 
-    fun restartService() = withFrame {
+    fun restartService(): Unit = withFrame {
         runCatching { client(it).restartService() }
         message("Restarting the frame software.")
     }
 
     // ------------------------------------------------------------ update ----
 
-    fun checkForUpdate() = withFrame { frame ->
+    fun checkForUpdate(): Unit = withFrame { frame ->
         runCatching { client(frame).checkForUpdate() }
             .onSuccess { info ->
                 message(
@@ -240,7 +240,7 @@ class FrameViewModel(app: Application) : AndroidViewModel(app) {
             .onFailure { message("Could not check for updates: ${it.message}") }
     }
 
-    fun applyUpdate() = withFrame { frame ->
+    fun applyUpdate(): Unit = withFrame { frame ->
         message("Updating — the frame will restart itself.")
         runCatching { client(frame).applyUpdate() }
             .onFailure { message("Update failed: ${it.message}") }
@@ -263,6 +263,9 @@ class FrameViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // The public actions above declare ': Unit' explicitly. Most of them end by
+    // calling refresh(), and refresh() calls drainQueue(), so with inferred
+    // expression-body types the compiler chases the cycle and gives up.
     private fun withFrame(block: suspend (Frame) -> Unit) {
         val frame = _state.value.selected ?: run {
             message("Pair a frame first.")

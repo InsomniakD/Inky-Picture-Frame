@@ -82,7 +82,8 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          # AGP 9 needs a recent JDK; this matches the JBR Android Studio ships.
+          java-version: "21"
 
       - uses: gradle/actions/setup-gradle@v4
 
@@ -90,11 +91,11 @@ jobs:
         working-directory: android
         # Includes ProtocolVectorTest, which proves the Kotlin signs
         # byte-identically to the Python service.
-        run: gradle test --no-daemon --stacktrace
+        run: ./gradlew test --stacktrace
 
       - name: Build the debug APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: ./gradlew assembleDebug --stacktrace
 
       - name: Publish the APK
         uses: actions/upload-artifact@v4

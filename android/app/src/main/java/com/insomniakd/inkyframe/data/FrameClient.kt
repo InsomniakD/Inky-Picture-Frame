@@ -1,5 +1,6 @@
 package com.insomniakd.inkyframe.data
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -13,7 +14,8 @@ import kotlinx.coroutines.withContext
  */
 class FrameClient(
     private val frame: Frame,
-    private val connect: (Frame) -> Transport = ::openTransport,
+    private val context: Context,
+    private val connect: (Context, Frame) -> Transport = ::openTransport,
 ) {
 
     class RemoteException(message: String) : Exception(message)
@@ -26,7 +28,7 @@ class FrameClient(
         payload: ByteArray = ByteArray(0),
         signed: Boolean = true,
     ): Reply = withContext(Dispatchers.IO) {
-        connect(frame).use { transport ->
+        connect(context, frame).use { transport ->
             val request = Protocol.Request(cmd = cmd, args = args, payload = payload)
             Protocol.write(transport.output, Protocol.encode(request, if (signed) frame.secret else null))
             val response = Protocol.decode(transport.input)
@@ -115,10 +117,10 @@ class FrameClient(
 }
 
 /** Open whichever transport this frame is configured for, with a fallback. */
-fun openTransport(frame: Frame): Transport = when (frame.transport) {
+fun openTransport(context: Context, frame: Frame): Transport = when (frame.transport) {
     TransportKind.WIFI -> WifiTransport(frame.host ?: error("no address known"), frame.port)
     TransportKind.BLUETOOTH ->
-        BluetoothTransport(frame.btMac ?: error("no Bluetooth address known"))
+        BluetoothTransport(context, frame.btMac ?: error("no Bluetooth address known"))
     TransportKind.AUTO -> {
         // Prefer Wi-Fi: far quicker, and it does not need the frame paired at
         // the OS level. Fall back to Bluetooth when it is not reachable, which
@@ -128,10 +130,10 @@ fun openTransport(frame: Frame): Transport = when (frame.transport) {
             runCatching { WifiTransport(host, frame.port) as Transport }.getOrElse { wifiError ->
                 val mac = frame.btMac
                     ?: throw wifiError
-                BluetoothTransport(mac)
+                BluetoothTransport(context, mac)
             }
         } else {
-            BluetoothTransport(frame.btMac ?: error("this frame has no known address"))
+            BluetoothTransport(context, frame.btMac ?: error("this frame has no known address"))
         }
     }
 }

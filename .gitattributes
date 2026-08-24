@@ -15,3 +15,10 @@
 *.kts  text eol=lf
 *.toml text eol=lf
 *.json text eol=lf
+
+# Gradle wrapper: the jar must never be line-ending normalised, and the .bat
+# needs CRLF or cmd.exe mis-parses it.
+*.jar            binary
+gradlew          text eol=lf
+gradlew.bat      text eol=crlf
+gradle-wrapper.properties text eol=lf
