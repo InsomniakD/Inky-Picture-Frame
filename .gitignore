@@ -48,5 +48,7 @@ android/.idea/
 Inkymain/library.json
 Inkymain/pairing.json
 Inkymain/thumbs/
-Inkymain/VERSION
 Inkymain/.venv/
+Inkymain/inky.log*
+# Inkymain/VERSION is tracked on purpose: the release workflow checks it
+# against the tag, and the frame compares it against GitHub releases.

@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 1.3.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Work out the version
+        id: version
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VERSION="${{ github.event.inputs.version }}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Releasing $VERSION"
+
+      - name: Check VERSION matches the tag
+        # The frame compares its own VERSION file against the release tag. If
+        # they disagree, an updated frame keeps offering the same update for
+        # ever, or refuses a genuine one.
+        run: |
+          FILE_VERSION="$(cat Inkymain/VERSION 2>/dev/null || echo missing)"
+          if [ "$FILE_VERSION" != "${{ steps.version.outputs.version }}" ]; then
+            echo "::error::Inkymain/VERSION is '$FILE_VERSION' but the tag says '${{ steps.version.outputs.version }}'"
+            echo "Update Inkymain/VERSION and re-tag."
+            exit 1
+          fi
+          echo "VERSION file agrees with the tag"
+
+      - name: Install test dependencies
+        run: python -m pip install --quiet pillow
+
+      - name: Run the test suite
+        working-directory: Inkymain
+        run: python -m unittest discover -s tests -t .
+
+      - name: Verify the updater accepts this release
+        # Builds a tarball shaped exactly like GitHub's and runs the real
+        # extraction path over it. Without this the self-update feature is only
+        # ever tested against something we made up.
+        run: python Inkymain/tools/check_release.py --version "${{ steps.version.outputs.version }}"
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          name: "v${{ steps.version.outputs.version }}"
+          body: |
+            Install or update from the frame itself:
+
+                inkyctl update --apply
+
+            or from the phone app under **Frame → Software → Update now**.
+
+            A fresh Raspberry Pi:
+
+                git clone -b main https://github.com/InsomniakD/Inky-Picture-Frame
+                cd Inky-Picture-Frame && ./tools/install.sh

@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Frame service (${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11 is what Raspberry Pi OS Bookworm ships; 3.12 catches deprecations
+        # before the next OS release makes them errors.
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install test dependencies
+        # Only Pillow: everything Pi-specific (inky, RPi.GPIO) sits behind an
+        # interface with a fake, which is what lets these tests run here at all.
+        run: python -m pip install --quiet pillow
+
+      - name: Run the test suite
+        working-directory: Inkymain
+        run: python -m unittest discover -s tests -t . --verbose
+
+      - name: Byte-compile everything
+        run: |
+          python -m compileall -q Inkymain tools
+          echo "all modules compile"
+
+  shell:
+    name: Shell scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y shellcheck
+          # The Witty Pi scripts are vendor code and not ours to rewrite.
+          shellcheck -S warning tools/install.sh tools/doctor.sh
+
+  protocol-drift:
+    name: Protocol vectors are current
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Regenerate and compare
+        # The Kotlin client signs against these vectors. If protocol.py changed
+        # without regenerating them, the app would start failing every request
+        # as "authentication failed" - which looks exactly like a wrong key.
+        run: |
+          python Inkymain/tools/make_vectors.py
+          if ! git diff --quiet android/app/src/test/resources/; then
+            echo "::error::protocol vectors are stale."
+            echo "Run: python Inkymain/tools/make_vectors.py"
+            git diff --stat android/app/src/test/resources/
+            exit 1
+          fi
+          echo "vectors match protocol.py"
+
+  android:
+    name: Android app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests
+        working-directory: android
+        # Includes ProtocolVectorTest, which proves the Kotlin signs
+        # byte-identically to the Python service.
+        run: gradle test --no-daemon --stacktrace
+
+      - name: Build the debug APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Publish the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: inky-frame-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-test-reports
+          path: android/app/build/reports/
+          retention-days: 7
