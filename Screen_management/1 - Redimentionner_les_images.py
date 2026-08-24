@@ -1,208 +1,186 @@
+#!/usr/bin/env python3
+"""Step 1 - resize pictures so they fit the Inky Impression panel.
+
+Reads every picture dropped into ``Image_original``, rotates it upright using
+its EXIF orientation tag, scales it to the panel's 600x448 resolution and writes
+the result to ``Image_a_envoyer``. Pictures that do not fill the frame after
+scaling are centred on the neutral background in ``Fichiers_annexes/ID``.
+
+Run ``2 - Envoyer_les_images.py`` afterwards to mail the result to the frame.
+"""
+
 import glob
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 from PIL import Image, ExifTags
 
-curpath = str(Path(__file__).parent.resolve())
-Image_original = str(os.path.join(curpath, "Image_original"))
-image_a_envoyerfold = str(os.path.join(curpath, "Image_a_envoyer"))
-background = str(os.path.join(curpath, "Fichiers_annexes\\Id\\background.jpg"))
-i = 0
-r = 0
-rota = []
+from messages import t, is_yes, is_ok
 
-print(
-    "Copie les images que tu souhaite envoyer dans le dossier 'Image_original'.\nCelles-ci seront redimenssionnées "
-    "pour être compatible avec le cadre.")
+# Panel resolution of the Pimoroni Inky Impression 5.7"/7.3".
+PANEL_WIDTH = 600
+PANEL_HEIGHT = 448
+
+# Below these dimensions a picture is centred on the background instead of being
+# stretched to fill the panel.
+MIN_WIDTH = 570
+MIN_HEIGHT = 418
+
+CURPATH = Path(__file__).parent.resolve()
+IMAGE_ORIGINAL = CURPATH / "Image_original"
+IMAGE_A_ENVOYER = CURPATH / "Image_a_envoyer"
+BACKGROUND = CURPATH / "Fichiers_annexes" / "ID" / "background.jpg"
+
+IMAGE_ORIGINAL.mkdir(exist_ok=True)
+IMAGE_A_ENVOYER.mkdir(exist_ok=True)
+
+resized_count = 0
+rotated_count = 0
+rotated_names = []
+
+
+def exif_orientation(img):
+    """Return the EXIF orientation tag of ``img``, or None when absent."""
+    try:
+        exif = img._getexif()
+    except (AttributeError, KeyError, IndexError, OSError):
+        return None
+    if not exif:
+        return None
+    for tag, name in ExifTags.TAGS.items():
+        if name == "Orientation":
+            return exif.get(tag)
+    return None
+
+
+def upright(img, name):
+    """Rotate ``img`` to landscape using its EXIF orientation tag.
+
+    Returns the (possibly rotated) image. Records the rotation in the module
+    level counters so the summary at the end can report it.
+    """
+    global rotated_count
+
+    def rotate(image, angle):
+        global rotated_count
+        rotated_names.append(name)
+        rotated_count += 1
+        return image.transpose(angle)
+
+    orientation = exif_orientation(img)
+    portrait = img.width < img.height
+
+    if orientation is None:
+        # No EXIF data: rotate only if the picture is taller than it is wide.
+        return rotate(img, Image.Transpose.ROTATE_90) if portrait else img
+
+    if orientation in (0,):
+        return rotate(img, Image.Transpose.ROTATE_90)
+    if orientation in (1, 4):
+        return rotate(img, Image.Transpose.ROTATE_90) if portrait else img
+    if orientation == 3:
+        return rotate(img, Image.Transpose.ROTATE_180)
+    if orientation in (5, 6):
+        if portrait:
+            return rotate(img, Image.Transpose.ROTATE_270)
+        return img.transpose(Image.Transpose.ROTATE_180)
+    if orientation in (7, 8):
+        if portrait:
+            return rotate(img, Image.Transpose.ROTATE_90)
+        return img.transpose(Image.Transpose.ROTATE_180)
+    return img
+
+
+def centre_on_background(img):
+    """Paste ``img`` in the middle of the neutral background picture."""
+    background = Image.open(BACKGROUND)
+    canvas = background.copy()
+    position = ((canvas.width - img.width) // 2, (canvas.height - img.height) // 2)
+    canvas.paste(img, position)
+    return canvas
+
+
+def fit_to_panel(img):
+    """Scale ``img`` to the panel, padding with the background when needed."""
+    original = img.copy()
+    img.thumbnail((PANEL_WIDTH, PANEL_HEIGHT))
+    width, height = img.width, img.height
+
+    if width == PANEL_WIDTH and height == PANEL_HEIGHT:
+        return img
+
+    # Close enough in both directions: stretch to fill the whole panel.
+    if width >= MIN_WIDTH and height >= MIN_HEIGHT:
+        return original.resize((PANEL_WIDTH, PANEL_HEIGHT))
+
+    # Tall enough but too narrow: match the height, pad left and right.
+    if height >= MIN_HEIGHT and width < MIN_WIDTH:
+        return centre_on_background(original.resize((width, PANEL_HEIGHT)))
+
+    # Wide enough but too short: match the width, pad top and bottom.
+    if width >= MIN_WIDTH and height < MIN_HEIGHT:
+        return centre_on_background(original.resize((PANEL_WIDTH, height)))
+
+    # Too small in both directions: centre it as-is.
+    return centre_on_background(img)
+
+
+print(t("resize_intro"))
 time.sleep(3)
 
-inp = input("\nVeux-tu que le dossier s'ouvre automatiquement ? (oui ou non et après appuie sur entrée)\nRéponse: ")
-if inp == "Oui" or inp == "oui" or inp == "OUI":
-    subprocess.Popen(f'explorer "{Image_original}"')
+answer = input(t("resize_ask_open"))
+if is_yes(answer):
+    subprocess.Popen(f'explorer "{IMAGE_ORIGINAL}"')
 
 time.sleep(3)
-inp = input("\nQuand tu les as deposées écrit 'ok' (tu peux également fermer le dossier).\nReponse : ")
-if inp == "ok" or inp == "Ok" or inp == "OK":
-    if os.listdir(Image_original) == []:
-        print(
-            "il semblerait qu'il n'y ait pas d'image dans le dossier 'Image_original'. Execute de nouveau le script "
-            "et suis bien les indications.")
-        time.sleep(8)
-        quit()
-    else:
-        files = [file for file in os.listdir(Image_original) if file.endswith(('jpeg', 'png', 'jpg', 'PNG','JPG'))]
-        for image in files:
-            i += 1
-            img = Image.open(os.path.join(Image_original, image))
-            try:
-                for orientation in ExifTags.TAGS.keys():
-                    if ExifTags.TAGS[orientation] == 'Orientation':
-                        break
-                exif = img._getexif()
-                if exif is not None:                 
-                    if exif[orientation] == 0:
-                        if img.width < img.height:
-                            rota.append(image)
-                            r += 1
-                            img = img.transpose(Image.ROTATE_90)
-                        else:
-                            rota.append(image)
-                            img = img.transpose(Image.ROTATE_90)
-                            r += 1
-                        
-                    elif exif[orientation] == 1:
-                        if img.width > img.height:
-                            pass
-                        else:
-                            rota.append(image)
-                            img = img.transpose(Image.ROTATE_90)
-                            r += 1
-                            
-                    elif exif[orientation] == 3:
-                        rota.append(image)
-                        img = img.transpose(Image.ROTATE_180)
-                        r += 1
-                    elif exif[orientation] == 6:
-                        if img.width > img.height:
-                            img = img.transpose(Image.ROTATE_180)
-                        else:
-                            rota.append(image)
-                            img = img.transpose(Image.ROTATE_270)
-                            r += 1
-                    elif exif[orientation] == 8:
-                        if img.width > img.height:
-                            img = img.transpose(Image.ROTATE_180)
-                        else:
-                            rota.append(image)
-                            img = img.transpose(Image.ROTATE_90)
-                            r += 1
-                    elif exif[orientation] == 4:
-                        if img.width > img.height:
-                            pass
-                        else:
-                            rota.append(image)
-                            img = img.transpose(Image.ROTATE_90)
-                            r += 1
-                    elif exif[orientation] == 5:
-                        if img.width > img.height:
-                            img = img.transpose(Image.ROTATE_180)
-                        else:
-                            rota.append(image)
-                            img = img.transpose(Image.ROTATE_270)
-                            r += 1
-                    elif exif[orientation] == 7:
-                        if img.width > img.height:
-                            img = img.transpose(Image.ROTATE_180)
-                        else:
-                            rota.append(image)
-                            img = img.transpose(Image.ROTATE_90)
-                            r += 1
-                            
-                else:
-                    if img.width < img.height:
-                        rota.append(image)
-                        r += 1
-                        img = img.transpose(Image.ROTATE_90)
+if not is_ok(input(t("resize_ask_done"))):
+    sys.exit(0)
 
-            except (AttributeError, KeyError, IndexError):
-                pass
-            
-            imageori = img
-            img.thumbnail((600, 448))
-            wo, ho = imageori.width, imageori.height
-            w, h = img.width, img.height
-            if w != 600 or h != 448 :
-                if w >= 570 and h >= 418:
-                    img = imageori.resize((600,448))
-                    w, h = 600, 448
-                    img.save(image_a_envoyerfold + "\\" + image,optimize=True, quality=98)
-                if h >= 418 and w < 570 and h !=448 :
-                    img = imageori.resize((w,448))
-                    h = 448
-                    backgroundA = Image.open(background)
-                    image_copy = backgroundA.copy()
-                    position = ((int((backgroundA.width - img.width) / 2)), (int((backgroundA.height - img.height) / 2)))
-                    image_copy.paste(img, position)
-                    image_copy.save(image_a_envoyerfold + "\\" + image,optimize=True, quality=98)
-                if w >= 570 and h < 418 and w !=600 :
-                    img = imageori.resize((600,h))
-                    w = 600
-                    backgroundA = Image.open(background)
-                    image_copy = backgroundA.copy()
-                    position = ((int((backgroundA.width - img.width) / 2)), (int((backgroundA.height - img.height) / 2)))
-                    image_copy.paste(img, position)
-                    image_copy.save(image_a_envoyerfold + "\\" + image,optimize=True, quality=98)
-                if w < 570 and h == 448 :
-                    img = imageori.resize((w+25,h))
-                    backgroundA = Image.open(background)
-                    image_copy = backgroundA.copy()
-                    position = ((int((backgroundA.width - img.width) / 2)), (int((backgroundA.height - img.height) / 2)))
-                    image_copy.paste(img, position)
-                    image_copy.save(image_a_envoyerfold + "\\" + image,optimize=True, quality=98)
-                if h < 418 and w == 600:
-                    img = imageori.resize((w,h+25))
-                    backgroundA = Image.open(background)
-                    image_copy = backgroundA.copy()
-                    position = ((int((backgroundA.width - img.width) / 2)), (int((backgroundA.height - img.height) / 2)))
-                    image_copy.paste(img, position)
-                    image_copy.save(image_a_envoyerfold + "\\" + image,optimize=True, quality=98)
-                if w < 570 and h < 418:
-                    backgroundA = Image.open(background)
-                    image_copy = backgroundA.copy()
-                    position = ((int((backgroundA.width - img.width) / 2)), (int((backgroundA.height - img.height) / 2)))
-                    image_copy.paste(img, position)
-                    image_copy.save(image_a_envoyerfold + "\\" + image,optimize=True, quality=98)
+sources = [f for f in os.listdir(IMAGE_ORIGINAL)
+           if f.lower().endswith((".jpeg", ".jpg", ".png"))]
+if not sources:
+    print(t("resize_no_images"))
+    time.sleep(8)
+    sys.exit(0)
 
-            else:
-                img.save(image_a_envoyerfold + "\\" + image,optimize=True, quality=98)
+for name in sources:
+    resized_count += 1
+    picture = Image.open(IMAGE_ORIGINAL / name)
+    picture = upright(picture, name)
+    fit_to_panel(picture).save(IMAGE_A_ENVOYER / name, optimize=True, quality=98)
 
+# The frame only reads JPEG, so convert anything that came in as PNG or JPEG.
+for pattern, source_ext in (("*.png", ".png"), ("*.PNG", ".png"),
+                            ("*.jpeg", ".jpeg"), ("*.JPEG", ".jpeg")):
+    for path in glob.glob(str(IMAGE_A_ENVOYER / pattern)):
+        with Image.open(path) as opened:
+            converted = opened.convert("RGB")
+            target = Path(path).with_suffix(".jpg")
+            converted.save(target, quality=95)
+        if Path(path) != target:
+            os.remove(path)
+
+if resized_count == 1:
+    print(t("resize_total_one"))
+    if rotated_count == 1:
+        print(t("resize_rotated_one", names=", ".join(rotated_names)))
 else:
-    quit()
+    print(t("resize_total_many", count=resized_count))
+    if rotated_count == 1:
+        print(t("resize_rotated_one", names=", ".join(rotated_names)))
+    elif rotated_count >= 2:
+        print(t("resize_rotated_many", count=rotated_count,
+                names=", ".join(rotated_names)))
 
-for file in glob.iglob(image_a_envoyerfold + "//" + "*.png"):
-    im = Image.open(file)
-    rgb_im = im.convert("RGB")
-    rgb_im.save(file.replace("png" or "PNG", "jpg"), quality=95)
-    os.remove(file)
-
-for file in glob.iglob(image_a_envoyerfold + "//" + "*.jpeg"):
-    im = Image.open(file)
-    rgb_im = im.convert('RGB')
-    rgb_im.save(file.replace("jpeg", "jpg"), quality=95)
-    os.remove(file)
-
-if i == 1:
-    print("\n\nAu total ", i, "image a été redemensionnée")
-    if r == 1:
-        print("Elle a également subis une rotation")
-    print(
-        "Tu peux maintenant verifier si l'images a correctement été redimensionnée dans image_à_envoyer.\nouverture "
-        "automatique du dossier dans 5 secondes.\n\n\n")
-else:
-    print("\n\nAu total ", i, "images ont été redemensionnées")
-    if r == 1:
-        print("\nUne a subis une rotation :", rota)
-    elif r >= 2:
-        print("\nil y a", r, "images qui ont subis une rotation :\n\n", rota)
-    print(
-        "\n\n\nTu peux maintenant verifier si les images ont correctement été redimensionnées dans le dossier "
-        "image_à_envoyer.\nOuverture automatique du dossier dans quelques secondes.\n\n\n")
-
+print(t("resize_check"))
 time.sleep(7)
-subprocess.Popen(f'explorer "{image_a_envoyerfold}"')
+subprocess.Popen(f'explorer "{IMAGE_A_ENVOYER}"')
 time.sleep(4)
-print(
-    "Si les images ont été redimensionner comme tu le souhaite alors tu peux maintenant les envoyer\ngrâce au "
-    "programme '2 - Envoyer_les_images_.py' sinon redimensionne les toi même ;)\n\n\n")
+print(t("resize_next_step"))
 
-inp = input(
-    "Si tu veux ouvrir le script qui permet d'envoyer les images tape 'oui' et appuie sur entrée.\nSinon appuie "
-    "juste sur entrée pour fermer ce programme.\nRéponse: ")
-if inp == "oui" or inp == "'oui'" or inp == "OUI" or inp == "Oui":
-    os.startfile(curpath + "\\2 - Envoyer_les_images.py")
-    exit(0)
-else:
-    exit(0)
+if is_yes(input(t("resize_ask_open_sender"))):
+    os.startfile(CURPATH / "2 - Envoyer_les_images.py")
+sys.exit(0)

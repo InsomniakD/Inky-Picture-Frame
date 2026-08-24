@@ -1,141 +1,80 @@
+#!/usr/bin/env python3
+"""Step 2 - mail the resized pictures to the frame.
+
+Zips everything in ``Image_a_envoyer``, protects the archive with the password
+from ``Fichiers_annexes/ID/maillogin.pwd`` and mails it to the frame under the
+subject ``Image_add``. The frame adds those pictures to the ones it already
+shows; use ``supprimer_tout_et_ajouter.py`` to replace its whole library
+instead.
+
+Sent pictures are copied to ``Toutes_les_images``, which is the local record of
+what the frame currently holds.
+"""
+
 import glob
 import os
-import pyminizip
 import shutil
-import smtplib
-import ssl
+import sys
 import time
 import warnings
-from email import encoders
-from email.mime.base import MIMEBase
-from email.mime.multipart import MIMEMultipart
 from pathlib import Path
 
-message = MIMEMultipart()
+import frame_mail
+from messages import t, is_yes, is_ok
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
-port = 587  # For starttls
-smtp_server = "smtp.gmail.com"
-curpath = str(Path(__file__).parent.resolve())
-upload_folder = str(os.path.join(curpath, "Fichiers_annexes\\zip_envoie_mail"))
-Destfolder = str(os.path.join(curpath, "Fichiers_annexes\\zip_envoie_mail\\Image_add.zip"))
-image_a_envoyerfold = str(os.path.join(curpath, "Image_a_envoyer"))
-pwfile = str(os.path.join(curpath, "Fichiers_annexes\\id\\maillogin.pwd"))
-tte_images = str(os.path.join(curpath, "Toutes_les_images"))
+SUBJECT = "Image_add"
 
-inp = input(
-    "Si tu as bien lancé le script pour redimensionner les images, celles que tu veux envoyer sont normalement dans "
-    "le dossier 'Image_a_envoyer'.\n\nTu peux toujour en déposer toi même mais attention leurs dimensions doivent "
-    "être de 600pixels en largeur et 448pixels en hauteur.\nTu peux utiliser https://www.resizepixel.com/edit"
-    " c'est un site pratique.\n\nÉcrit 'ok' quand c'est bon pour toi : ")
-if inp == "ok" or inp == "Ok" or inp == "OK":
-    print("Super !")
-else:
-    print("abadakor, mauvaise réponse")
+CURPATH = Path(__file__).parent.resolve()
+IMAGE_A_ENVOYER = CURPATH / "Image_a_envoyer"
+TOUTES_LES_IMAGES = CURPATH / "Toutes_les_images"
+ARCHIVE = frame_mail.zip_folder(CURPATH) / frame_mail.ARCHIVE_NAMES[SUBJECT]
+
+IMAGE_A_ENVOYER.mkdir(exist_ok=True)
+TOUTES_LES_IMAGES.mkdir(exist_ok=True)
+
+if not is_ok(input(t("send_intro"))):
+    print(t("wrong_answer"))
     time.sleep(10)
-    quit()
+    sys.exit(0)
+print(t("send_ok"))
 
-picsL = glob.glob(image_a_envoyerfold + "\\*jpg")
-if picsL == []:
-    print("\nil semblerait qu'il n'y a pas d'image dans le dossier Image_a_envoyer")
+pictures = glob.glob(str(IMAGE_A_ENVOYER / "*.jpg"))
+if not pictures:
+    print(t("send_no_images"))
     time.sleep(10)
-    quit()
+    sys.exit(0)
 
-with open(pwfile, "r") as pf:
-    pw_lines = [line.rstrip('\n') for line in pf]
-    receiver_email = pw_lines[0]
-    password = pw_lines[1]
-    passarc = pw_lines[2]
+address, app_password, archive_password = frame_mail.load_credentials(CURPATH)
 
-sender_email = receiver_email
-
-message["From"] = sender_email
-message["To"] = receiver_email
-message["Subject"] = "Image_add"
-
-pyminizip.compress_multiple(picsL, [], Destfolder, passarc, 1)
-print("Archive en cours de création ! ;)")
-
-c, passage, ziplocation = 0, 0, []
-while c == 0 and passage <= 20:
-    ziplocation = glob.glob(upload_folder + "\\*zip")
-    if ziplocation != []:
-        c = 1
-    else:
-        passage += 1
-        time.sleep(0.5)
-
-ziplocation = glob.glob(upload_folder + "\\*zip")
-zipfile = ' '.join(map(str, ziplocation))
-
-if os.path.exists(zipfile):
-    print("L'archive est là et prête à être envoyé vers le cadre")
-else:
-    print("oups y un soucis la")
+frame_mail.clear_staging(CURPATH)
+if not frame_mail.build_archive(pictures, ARCHIVE, archive_password):
+    print(t("archive_missing"))
     time.sleep(10)
-    quit()
-inp = input("On l'envoi ? (oui ou non) :")
-if inp == "oui" or inp == "Oui" or inp == "OUI":
-    print("\nC'est en cours d'envoi")
-else:
-    print("Bon et bien supprimons ça")
-    print("Suppresion de l'archive")
-    os.remove(Destfolder)
-    print("Archive supprimée")
-    time.sleep(10)
-    quit()
+    sys.exit(1)
+print(t("archive_ready"))
 
-with open(zipfile, "rb") as attachment:
-    payload = MIMEBase('application', 'octate-stream')
-    payload.set_payload((attachment).read())
-    encoders.encode_base64(payload)  # encode the attachment
-    payload.add_header('Content-Disposition', 'attachment', filename="Image_add.zip")
-    message.attach(payload)
+if not is_yes(input(t("send_confirm"))):
+    print(t("send_cancelled"))
+    os.remove(ARCHIVE)
+    print(t("archive_deleted"))
+    time.sleep(5)
+    sys.exit(0)
 
-text = message.as_string()
-context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-context.load_verify_locations(
-    curpath + r"\Fichiers_annexes\ID\roots.pem")  # attention il pourra avoir besoin d'update ce bougre
-try:
-    server = smtplib.SMTP(smtp_server, port)
-    server.starttls(context=context)  # Secure the connection
-    server.ehlo()
-    server.login(sender_email, password)
-    server.sendmail(sender_email, receiver_email, text)
-except Exception as e:
-    print(e)
-    print(
-        "\n\n il y a eu un problème avec l'authentification mail merci de me contacter pour une resolution dans les "
-        "plus bref délai")
-finally:
-    print("archive envoyé")
-    server.quit()
+print(t("send_sending"))
+if not frame_mail.send_archive(SUBJECT, ARCHIVE, address, app_password):
+    time.sleep(15)
+    sys.exit(1)
 
-if os.path.exists(Destfolder):
-    print("suppresion de l'archive dans (ctrl + c pour annuler) \n    5")
-    time.sleep(1)
-    print("    4")
-    time.sleep(1)
-    print("    3")
-    time.sleep(1)
-    print("    2")
-    time.sleep(1)
-    print("    1")
-    time.sleep(1)
-    os.remove(Destfolder)
-    print("archive supprimée")
-else:
-    print("The file does not exist")
+frame_mail.countdown_delete(ARCHIVE)
 
-for file_name in os.listdir(image_a_envoyerfold):
-    source = image_a_envoyerfold + "//" + file_name
-    destination = tte_images + "//" + file_name
-    if os.path.isfile(source):
-        shutil.copy(source, destination)
+# Keep a local copy so Supprimer_les_images.py knows what is on the frame.
+for name in os.listdir(IMAGE_A_ENVOYER):
+    source = IMAGE_A_ENVOYER / name
+    if source.is_file():
+        shutil.copy(source, TOUTES_LES_IMAGES / name)
+        os.remove(source)
 
-for f in os.listdir(image_a_envoyerfold):
-    os.remove(os.path.join(image_a_envoyerfold, f))
-
-input("appuie sur entrée pour quitter le programme")
-exit(0)
+input(t("press_enter_quit"))
+sys.exit(0)
