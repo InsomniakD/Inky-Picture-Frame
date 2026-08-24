@@ -13,9 +13,10 @@ picture while the board is powered off.
 
 > **This is the `experimental/android-app` branch.** It replaces the e-mail
 > workflow with a network service and a phone app. The Python service is covered
-> by 128 unit tests, but **none of it has been run on real hardware yet**, and
-> the Android app has never been compiled — it was written without an Android
-> SDK to hand. Treat the first run as a bring-up exercise.
+> by 169 unit tests, but **none of it has been run on real hardware yet**, and
+> the Android app has never been compiled locally — CI builds it, but nobody has
+> installed the APK. Treat the first run as a bring-up exercise, and start with
+> `tools/inkyctl.py` from a laptop rather than the app.
 >
 > The stable e-mail version is on `main`.
 >
@@ -70,6 +71,23 @@ wrong for daily use.
 
 Then hold **B + C** on the frame, and scan the QR with the app.
 
+### Bringing it up without the app
+
+`tools/inkyctl.py` speaks the same protocol from a terminal, which is the
+quickest way to tell whether a problem is in the frame or in the phone:
+
+```bash
+./tools/inkyctl.py pair 'inky://pair?...'   # paste what the QR encodes
+./tools/inkyctl.py status
+./tools/inkyctl.py send ~/photos/*.jpg
+./tools/inkyctl.py ls
+./tools/inkyctl.py watch                    # wait for the frame to wake, then report
+```
+
+When something is wrong, run `./tools/doctor.sh` **on the Pi**. It checks the
+things that actually go wrong — SPI off, no RTC, a drifting clock, the old
+e-mail programs still running — and says what to do about each.
+
 ## How it fits together
 
 ```
@@ -98,11 +116,19 @@ Inkymain/
     buttons.py           GPIO wiring
     pairing.py           secret generation and the on-screen QR
     updater.py           version check and self-update from GitHub releases
-  tests/                 128 tests, no hardware needed
-  tools/make_vectors.py  golden vectors for the Android protocol test
+    diagnostics.py       status screen on the panel, crash-safe logging
+  tests/                 169 tests, no hardware needed
+  tools/
+    make_vectors.py      golden vectors for the Android protocol test
+    check_release.py     rehearse a self-update before publishing a release
+  VERSION                what the update check compares against GitHub
 android/                 the app (see android/README.md)
-tools/install.sh         set up a brand-new Pi
+tools/
+  install.sh             set up a brand-new Pi
+  doctor.sh              diagnose a misbehaving frame
+  inkyctl.py             command-line client - the app, without the app
 docs/PROTOCOL.md         the wire protocol
+.github/workflows/       CI: tests, APK build, protocol-drift check
 ```
 
 ## Running the tests
@@ -112,7 +138,12 @@ cd Inkymain && python3 -m unittest discover -s tests -t .
 ```
 
 No Raspberry Pi required: the panel, the power schedule and GPIO are all behind
-small interfaces with fakes.
+small interfaces with fakes. The suite includes an end-to-end run of the real
+CLI against a real service over real sockets, and a rehearsal of the self-update
+against a GitHub-shaped release tarball.
+
+CI runs the same suite on every push, builds the APK and attaches it as an
+artifact, and fails if `protocol.py` and the Kotlin client would disagree.
 
 ## Security
 
@@ -141,6 +172,9 @@ Full details, including what the threat model does *not* cover, are in
 - `power.stay_awake` re-arms the existing Witty Pi windows rather than booking
   an arbitrary one, so "stay awake 40 minutes" is approximate.
 - The panel takes 15–30 seconds to refresh. That is the hardware, not the code.
+- If the frame has no photos, or cannot draw, it shows a status screen with its
+  IP address and what is wrong instead of a blank panel. `--diagnostics` forces
+  it at any time.
 
 ## Licence
 
