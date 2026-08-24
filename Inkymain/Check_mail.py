@@ -1,263 +1,248 @@
 #!/usr/bin/env python3
+"""Poll the frame's mailbox and act on the commands it finds.
+
+Runs once at every boot, before the slideshow starts. It logs into the frame's
+own Gmail account over IMAP and looks for unread messages sent either by the
+frame itself or by the authorised address. The *subject* selects the action, and
+the attached password protected ZIP carries the payload:
+
+===================  =====================  ===================================
+Subject              Archive                Effect
+===================  =====================  ===================================
+``Remove_PIC``       ``Image_to_del.zip``   Delete the listed pictures
+``Image_add``        ``Image_add.zip``      Add pictures to the library
+``Delete_&_add``     ``Image_add.zip``      Replace the whole library
+``Program_Update``   ``Prog_Update.zip``    Drop in new .py files and reboot
+===================  =====================  ===================================
+
+The archive names must stay in step with ``ARCHIVE_NAMES`` in
+``Screen_management/frame_mail.py``, which is what produces them.
+"""
 
 import glob
 import os
 import shutil
+import ssl
+import subprocess
 import time
 import traceback
 import warnings
-import ssl
 from os.path import join
 
 import pyminizip
 import requests
-import subprocess
 from imbox import Imbox
 from PIL import Image
 from inky.inky_uc8159 import Inky
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
+INKY_HOME = "/home/pi/Inky"
 
-def check_internet():                              # Check if internet connection is established
-    url = 'https://www.google.com/'
-    timeout = 2
+DOWNLOAD_FOLDER = f"{INKY_HOME}/DownloadFMail"  # attachments land here, briefly
+REMOVE_PIC_FOLD = f"{INKY_HOME}/Remove_pic"     # names of pictures to delete
+SAVE_PICFOLD = f"{INKY_HOME}/savepic"           # every picture the frame holds
+DIAPFOLD = f"{INKY_HOME}/diapo"                 # not shown yet this cycle
+RECENT_PIC = f"{INKY_HOME}/recent"              # already shown this cycle
+UPDATE_FOLD = f"{INKY_HOME}/update"             # staging for program updates
+PWFILE = f"{INKY_HOME}/ID/maillogin.pwd"        # addresses and passwords
+ORDER_FILE = f"{INKY_HOME}/order.txt"           # display history, newest last
+
+IMAP_HOST = "imap.gmail.com"
+
+# The panel needs a moment to finish a refresh before another process drives it.
+PANEL_SETTLE_SECONDS = 15
+
+
+def check_internet():
+    """True when the Pi can reach the network."""
     try:
-        _ = requests.get(url, timeout=timeout)
+        requests.get("https://www.google.com/", timeout=2)
         return True
     except requests.ConnectionError:
         return False
 
 
-download_folder = "/home/pi/Inky/DownloadFMail"     # Folder where pictures from mail are decompressed and store briefly
-Remove_pic_fold = "/home/pi/Inky/Remove_pic"        # Folder with the pictures to delete ( same name as the one in save_pic)
-Save_picfold = "/home/pi/Inky/savepic"              # Backup folder with all pictures
-diapfold = "/home/pi/Inky/diapo"                    # Folder with picture to diplay
-recent_pic = "/home/pi/Inky/recent"                 # Folder with the pictures already displayed
-pwfile = "/home/pi/Inky/ID/maillogin.pwd"           # The password and mail use by the program
-update_fold = "/home/pi/Inky/update"                # update folder (for programs update)
-os.umask(0)
-host = "imap.gmail.com"
-context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-context.load_verify_locations(
-    '/home/pi/Inky/ID/roots.pem')  # Google certificate may need update (Gmail)
-    
-with open(pwfile, "r") as pf:                       # Open the file with all password and mail information
-    pw_lines = [line.rstrip('\n') for line in pf]
-    username = pw_lines[0]                          # Email of your screen (need to be created and configured)
-    authorised_sender = pw_lines[1]                 # Email of authorised sender (yours for example)
-    password = pw_lines[2]                          # Email of the screen password 
-    passw = pw_lines[3]                             # Archive password
+def wait_for_internet(attempts=20, delay=10):
+    """Give the Wi-Fi time to associate after boot. True once it is up."""
+    for _ in range(attempts):
+        if check_internet():
+            return True
+        time.sleep(delay)
+    return check_internet()
 
-if not os.path.isdir(download_folder):
-    os.makedirs(download_folder, exist_ok=True)
-if not os.path.isdir(Remove_pic_fold):
-    os.makedirs(Remove_pic_fold, exist_ok=True)
 
-for i in range(20):             #loop to check for internet connection
-    if not check_internet():
-        time.sleep(10)
-    else:
-        break
+def save_attachments(message, folder):
+    """Write every attachment of ``message`` into ``folder``.
 
-if not check_internet():        # if still no internet connection exit the program
-    exit(0)
+    Names collide when several messages carry the same archive, so each batch is
+    prefixed with the current file count.
+    """
+    count = len(os.listdir(folder))
+    prefix = "" if count == 0 else f"{count}_"
+    for attachment in message.attachments:
+        try:
+            filename = attachment.get("filename")
+            with open(f"{folder}/{prefix}{filename}", "wb") as handle:
+                handle.write(attachment.get("content").read())
+        except Exception:               # noqa: BLE001 - one bad attachment must
+            traceback.print_exc()       # not stop the others from arriving
 
-mailS = Imbox(host, username=username, password=password, ssl=True, ssl_context=context, starttls=False)     #creating the mail
-Unread_authorised_sender = mailS.messages(unread=True, sent_from=authorised_sender, subject="Image_add")
-Unread_inky = mailS.messages(unread=True, sent_from=username, subject="Image_add")
-Unread_authorised_sender_removepic = mailS.messages(unread=True, sent_from=authorised_sender, subject="Remove_PIC")
-Unread_inky_removepic = mailS.messages(unread=True, sent_from=username, subject="Remove_PIC")
-authorised_sender_Prog_Update = mailS.messages(unread=True, sent_from=authorised_sender, subject="Program_Update")
-inky_Prog_Update = mailS.messages(unread=True, sent_from=username, subject="Program_Update")
-inky_delete_and_add = mailS.messages(unread=True, sent_from=username, subject="Delete_&_add")
-authorised_sender_delete_and_add = mailS.messages(unread=True, sent_from=authorised_sender, subject="Delete_&_add")
 
-mailListe_add = [Unread_inky, Unread_authorised_sender]
-mailListe_rm = [Unread_authorised_sender_removepic, Unread_inky_removepic]
-mailListe_upt = [authorised_sender_Prog_Update, inky_Prog_Update]
-mailListe_d_a = [inky_delete_and_add, authorised_sender_delete_and_add]
+def collect(mailbox, queries, folder):
+    """Mark every message in ``queries`` as read and save its attachments."""
+    for query in queries:
+        for uid, message in query:
+            mailbox.mark_seen(uid)
+            save_attachments(message, folder)
 
-for mailcar in mailListe_rm:                        # Check if there is an unread message in mail box with picture to remove
-    for (uid, message) in mailcar:
-        mailS.mark_seen(uid)
-        long = len(os.listdir(download_folder))
-        if long == 0:
-            long = ""
-        else:
-            long = str(long) + "_"
 
-        for (idx, attachment) in enumerate(message.attachments):
-            try:
-                att_fn = attachment.get('filename')
-                download_path = f"{download_folder}/{long}{att_fn}"
-                with open(download_path, "wb") as fp:
-                    fp.write(attachment.get('content').read())
+def drop_from_order(names):
+    """Remove ``names`` from the display history file."""
+    with open(ORDER_FILE, "r") as handle:
+        lines = handle.readlines()
+    with open(ORDER_FILE, "w") as handle:
+        for line in lines:
+            if line.strip("\n") not in names:
+                handle.write(line)
 
-            except:
-                print(traceback.print_exc())
 
-    zipl = glob.glob(download_folder + "/*Image_to_del.zip")            
-    if zipl != []:
-        for n in range(len(os.listdir(download_folder))):
-            pyminizip.uncompress(zipl[n], passw, Remove_pic_fold, 0)            # Decompress the archive with the password
-            os.remove(zipl[n])
+def stop_display_programs(include_button=False):
+    """Stop whatever is currently driving the panel, so we can take it over."""
+    for program in ("diapo_eink.py", "clean.py", "clear.py"):
+        os.system(f"sudo pkill -f {INKY_HOME}/{program}")
+    if include_button:
+        os.system(f"sudo pkill -f {INKY_HOME}/fonction_button.py")
 
-image_to_r = [f for f in os.listdir(Remove_pic_fold) if os.path.isfile(join(Remove_pic_fold, f))]
 
-if image_to_r != []:
-    image_present = [f for f in os.listdir(Save_picfold) if os.path.isfile(join(Save_picfold, f))]
-    for f in os.listdir(Remove_pic_fold):
-        with open("/home/pi/Inky/order.txt", 'r') as rorder:
-            lines = rorder.readlines()
-            rorder.close()
-        with open("/home/pi/Inky/order.txt", 'w') as worder:
-            for line in lines:
-                if line.strip("\n") != str(f):
-                    worder.write(line)
-            worder.close()
-    for image_to_remove in image_to_r:
-        for image_pre in image_present:
-            if image_to_remove == image_pre:
-                os.remove(Save_picfold + "/" + image_to_remove)
-                if os.path.isfile(diapfold + "/" + image_to_remove):
-                    os.remove(diapfold + "/" + image_to_remove)
-                if os.path.isfile(recent_pic + "/" + image_to_remove):
-                    os.remove(recent_pic + "/" + image_to_remove)
-
-    for f in os.listdir(Remove_pic_fold):
-        os.remove(os.path.join(Remove_pic_fold, f))
-
+def show(path):
+    """Display a single picture and hand the buttons back to fonction_button."""
     inky = Inky()
-    os.system("sudo pkill -f /home/pi/Inky/diapo_eink.py")
-    os.system("sudo pkill -f /home/pi/Inky/clean.py")
-    os.system("sudo pkill -f /home/pi/Inky/clear.py")
-    time.sleep(15)
-    image = Image.open("/home/pi/Inky/img/images_supr.jpg")
-    inky.set_image(image, saturation=0.5)
+    inky.set_image(Image.open(path), saturation=0.5)
     inky.show()
-    subprocess.Popen(['sudo', 'python3', '/home/pi/Inky/fonction_button.py'])
-
-for mailcar in mailListe_add:               #download and add the picture
-    for (uid, message) in mailcar:
-        mailS.mark_seen(uid)
-        long = len(os.listdir(download_folder))
-        if long == 0:
-            long = ""
-        else:
-            long = str(long) + "_"
-
-        for (idx, attachment) in enumerate(message.attachments):
-            try:
-                att_fn = attachment.get('filename')
-                download_path = f"{download_folder}/{long}{att_fn}"
-                with open(download_path, "wb") as fp:
-                    fp.write(attachment.get('content').read())
-
-            except:
-                pass
-    zipl = glob.glob(download_folder + "/*Image_add.zip")
-    if zipl != []:
-        for n in range(len(os.listdir(download_folder))):
-            pyminizip.uncompress(zipl[n], passw, download_folder, 0)
-            for jpgfile in glob.iglob(os.path.join(download_folder, "*.jpg")):
-                name = os.path.basename(jpgfile)
-                shutil.copy(os.path.join(download_folder, name), os.path.join(Save_picfold, name))
-                shutil.move(os.path.join(download_folder, name), os.path.join(diapfold, name))
-            os.remove(zipl[n])
-        inky = Inky()
-        os.system("sudo pkill -f /home/pi/Inky/diapo_eink.py")
-        os.system("sudo pkill -f /home/pi/Inky/clean.py")
-        os.system("sudo pkill -f /home/pi/Inky/clear.py")
-        os.system("sudo pkill -f /home/pi/Inky/fonction_button.py")
-        time.sleep(15)
-        # noinspection PyUnboundLocalVariable
-        image = Image.open(os.path.join(Save_picfold, name))
-        inky.set_image(image, saturation=0.5)
-        inky.show()
-        subprocess.Popen(['sudo', 'python3', '/home/pi/Inky/fonction_button.py'])
+    subprocess.Popen(["sudo", "python3", f"{INKY_HOME}/fonction_button.py"])
 
 
-for mailcar in mailListe_upt:
-    for (uid, message) in mailcar:
-        mailS.mark_seen(uid)
-        for (idx, attachment) in enumerate(message.attachments):
-            try:
-                att_fn = attachment.get('filename')
-                download_path = f"{download_folder}/{att_fn}"
-                with open(download_path, "wb") as fp:
-                    fp.write(attachment.get('content').read())
+os.umask(0)
+os.makedirs(DOWNLOAD_FOLDER, exist_ok=True)
+os.makedirs(REMOVE_PIC_FOLD, exist_ok=True)
 
-            except:
-                pass
+# Line order matters - see ID/README.md.
+with open(PWFILE, "r") as pf:
+    pw_lines = [line.rstrip("\n") for line in pf]
+    username = pw_lines[0]           # the frame's own address
+    authorised_sender = pw_lines[1]  # the only other address allowed to command it
+    password = pw_lines[2]           # Gmail app password for the frame account
+    passw = pw_lines[3]              # password protecting the ZIP archives
 
-        zipl = glob.glob(download_folder + "/*Prog_Update.zip")
-        if zipl != []:
-            mailS.logout()
-            if not os.path.isdir(update_fold):
-                os.makedirs(update_fold, exist_ok=True)
-            pyminizip.uncompress(zipl[0], passw, update_fold, 0)
-            os.system("sudo pkill -f /home/pi/Inky/clean.py")
-            os.system("sudo pkill -f /home/pi/Inky/diapo_eink.py")
-            for py in glob.iglob(os.path.join(update_fold, "*.py")):
-                name = os.path.basename(py)
-                shutil.move(os.path.join(download_folder, name), os.path.join("/home/pi/Inky", name))
-            os.remove(zipl[0])
-            os.system("sudo chmod +x /home/pi/Inky/clean.py")
-            os.system("sudo chmod +x /home/pi/Inky/diapo_eink.py")
-            if os.path.exists("/home/pi/Inky/update.py"):
-                os.system("sudo chmod +x /home/pi/Inky/update.py")
-                exec(open("/home/pi/Inky/update.py").read())
-            os.system("sudo reboot")
-            exit(0)
+if not wait_for_internet():
+    raise SystemExit(0)
 
-for mailcar in mailListe_d_a:
-    for (uid, message) in mailcar:
-        mailS.mark_seen(uid)
-        long = len(os.listdir(download_folder))
-        if long == 0:
-            long = ""
-        else:
-            long = str(long) + "_"
+# Trust the system CA store rather than a checked-in bundle, so the frame keeps
+# working as Google rotates its certificates.
+context = ssl.create_default_context()
 
-        for (idx, attachment) in enumerate(message.attachments):
-            try:
-                att_fn = attachment.get('filename')
-                download_path = f"{download_folder}/{long}{att_fn}"
-                with open(download_path, "wb") as fp:
-                    fp.write(attachment.get('content').read())
-            except:
-                pass
+mailS = Imbox(IMAP_HOST, username=username, password=password, ssl=True,
+              ssl_context=context, starttls=False)
 
-    zipl = glob.glob(download_folder + "/*Image_add.zip")
-    if zipl != []:
-        os.system("sudo pkill -f /home/pi/Inky/diapo_eink.py")
-        if os.path.exists("/home/pi/Inky/recent"):
-            shutil.rmtree("/home/pi/Inky/recent")
-            os.mkdir("/home/pi/Inky/recent")
-        if os.path.exists("/home/pi/Inky/diapo"):
-            shutil.rmtree("/home/pi/Inky/diapo")
-            os.mkdir("/home/pi/Inky/diapo")
-        if os.path.exists("/home/pi/Inky/savepic"):
-            shutil.rmtree("/home/pi/Inky/savepic")
-            os.mkdir("/home/pi/Inky/savepic")
-        for n in range(len(os.listdir(download_folder))):
-            pyminizip.uncompress(zipl[n], passw, download_folder, 0)
-            for jpgfile in glob.iglob(os.path.join(download_folder, "*.jpg")):
-                name = os.path.basename(jpgfile)
-                shutil.copy(os.path.join(download_folder, name), os.path.join(Save_picfold, name))
-                shutil.move(os.path.join(download_folder, name), os.path.join(diapfold, name))
-            os.remove(zipl[n])
-        inky = Inky()
-        os.system("sudo pkill -f /home/pi/Inky/diapo_eink.py")
-        os.system("sudo pkill -f /home/pi/Inky/clean.py")
-        os.system("sudo pkill -f /home/pi/Inky/clear.py")
-        os.system("sudo pkill -f /home/pi/Inky/fonction_button.py")
-        time.sleep(15)
-        # noinspection PyUnboundLocalVariable
-        image = Image.open(os.path.join(Save_picfold, name))
-        inky.set_image(image, saturation=0.5)
-        inky.show()
-        subprocess.Popen(['sudo', 'python3', '/home/pi/Inky/fonction_button.py'])
 
-mailS.logout()  #log out of mail adress
+def unread(subject):
+    """Unread messages with ``subject``, from the frame or the authorised sender."""
+    return [mailS.messages(unread=True, sent_from=sender, subject=subject)
+            for sender in (username, authorised_sender)]
+
+
+# --- Remove pictures -------------------------------------------------------
+collect(mailS, unread("Remove_PIC"), DOWNLOAD_FOLDER)
+
+for archive in glob.glob(f"{DOWNLOAD_FOLDER}/*Image_to_del.zip"):
+    pyminizip.uncompress(archive, passw, REMOVE_PIC_FOLD, 0)
+    os.remove(archive)
+
+image_to_r = [f for f in os.listdir(REMOVE_PIC_FOLD)
+              if os.path.isfile(join(REMOVE_PIC_FOLD, f))]
+
+if image_to_r:
+    drop_from_order(set(image_to_r))
+    for name in image_to_r:
+        for folder in (SAVE_PICFOLD, DIAPFOLD, RECENT_PIC):
+            if os.path.isfile(f"{folder}/{name}"):
+                os.remove(f"{folder}/{name}")
+        os.remove(join(REMOVE_PIC_FOLD, name))
+
+    stop_display_programs()
+    time.sleep(PANEL_SETTLE_SECONDS)
+    show(f"{INKY_HOME}/img/images_supr.jpg")
+
+# --- Add pictures ----------------------------------------------------------
+collect(mailS, unread("Image_add"), DOWNLOAD_FOLDER)
+
+last_added = None
+for archive in glob.glob(f"{DOWNLOAD_FOLDER}/*Image_add.zip"):
+    pyminizip.uncompress(archive, passw, DOWNLOAD_FOLDER, 0)
+    for jpg in glob.iglob(join(DOWNLOAD_FOLDER, "*.jpg")):
+        last_added = os.path.basename(jpg)
+        shutil.copy(jpg, join(SAVE_PICFOLD, last_added))
+        shutil.move(jpg, join(DIAPFOLD, last_added))
+    os.remove(archive)
+
+if last_added:
+    stop_display_programs(include_button=True)
+    time.sleep(PANEL_SETTLE_SECONDS)
+    show(join(SAVE_PICFOLD, last_added))
+
+# --- Program update --------------------------------------------------------
+collect(mailS, unread("Program_Update"), DOWNLOAD_FOLDER)
+
+update_archives = glob.glob(f"{DOWNLOAD_FOLDER}/*Prog_Update.zip")
+if update_archives:
+    mailS.logout()
+    os.makedirs(UPDATE_FOLD, exist_ok=True)
+    pyminizip.uncompress(update_archives[0], passw, UPDATE_FOLD, 0)
+
+    os.system(f"sudo pkill -f {INKY_HOME}/clean.py")
+    os.system(f"sudo pkill -f {INKY_HOME}/diapo_eink.py")
+
+    for script in glob.iglob(join(UPDATE_FOLD, "*.py")):
+        shutil.move(script, join(INKY_HOME, os.path.basename(script)))
+    os.remove(update_archives[0])
+
+    os.system(f"sudo chmod +x {INKY_HOME}/clean.py")
+    os.system(f"sudo chmod +x {INKY_HOME}/diapo_eink.py")
+
+    # An update may ship a one-shot update.py for migrations; run it once.
+    if os.path.exists(f"{INKY_HOME}/update.py"):
+        os.system(f"sudo chmod +x {INKY_HOME}/update.py")
+        exec(open(f"{INKY_HOME}/update.py").read())
+
+    os.system("sudo reboot")
+    raise SystemExit(0)
+
+# --- Replace the whole library ---------------------------------------------
+collect(mailS, unread("Delete_&_add"), DOWNLOAD_FOLDER)
+
+replacement_archives = glob.glob(f"{DOWNLOAD_FOLDER}/*Image_add.zip")
+if replacement_archives:
+    os.system(f"sudo pkill -f {INKY_HOME}/diapo_eink.py")
+
+    # Wipe the library before unpacking, so only the new pictures survive.
+    for folder in (RECENT_PIC, DIAPFOLD, SAVE_PICFOLD):
+        if os.path.exists(folder):
+            shutil.rmtree(folder)
+        os.mkdir(folder)
+
+    last_added = None
+    for archive in replacement_archives:
+        pyminizip.uncompress(archive, passw, DOWNLOAD_FOLDER, 0)
+        for jpg in glob.iglob(join(DOWNLOAD_FOLDER, "*.jpg")):
+            last_added = os.path.basename(jpg)
+            shutil.copy(jpg, join(SAVE_PICFOLD, last_added))
+            shutil.move(jpg, join(DIAPFOLD, last_added))
+        os.remove(archive)
+
+    if last_added:
+        stop_display_programs(include_button=True)
+        time.sleep(PANEL_SETTLE_SECONDS)
+        show(join(SAVE_PICFOLD, last_added))
+
+mailS.logout()
