@@ -11,3 +11,7 @@
 *.jpeg binary
 *.png binary
 *.pem binary
+*.kt   text eol=lf
+*.kts  text eol=lf
+*.toml text eol=lf
+*.json text eol=lf

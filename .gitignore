@@ -34,3 +34,19 @@ Inkymain/cycle.txt
 Thumbs.db
 .DS_Store
 desktop.ini
+
+# Android build output
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.apk
+*.aab
+
+# Frame runtime state
+Inkymain/library.json
+Inkymain/pairing.json
+Inkymain/thumbs/
+Inkymain/VERSION
+Inkymain/.venv/
